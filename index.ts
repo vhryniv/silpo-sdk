@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { CallToolResult, ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
 import { homedir } from "node:os";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -64,6 +64,27 @@ export class SilpoLocalAuth implements OAuthClientProvider {
   async state() { return randomBytes(16).toString("hex"); }
   async saveCodeVerifier(verifier: string) { this.data.codeVerifier = verifier; await this.save(); }
   async codeVerifier() { await this.load(); return this.data.codeVerifier ?? ""; }
+
+  async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery") {
+    await this.load();
+    switch (scope) {
+      case "all":
+        this.data = {};
+        break;
+      case "client":
+        delete this.data.clientInformation;
+        break;
+      case "tokens":
+        delete this.data.tokens;
+        break;
+      case "verifier":
+        delete this.data.codeVerifier;
+        break;
+      case "discovery":
+        return;
+    }
+    await this.save();
+  }
 
   async redirectToAuthorization(url: URL) {
     await this.startCallbackServer();
@@ -133,7 +154,7 @@ export class SilpoClient {
         await this.client.connect(this.transport);
       } catch (error) {
         const provider = this.authProvider;
-        if (!(provider instanceof SilpoLocalAuth)) throw error;
+        if (!(provider instanceof SilpoLocalAuth) || !(error instanceof UnauthorizedError)) throw error;
         const code = await provider.waitForAuthorization();
         await this.transport.finishAuth(code);
         // The failed unauthorized connection already started this transport.
