@@ -1,4 +1,4 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@ai-sdk/mcp";
 import type { SilpoClient } from "./index.ts";
 
 export type TypedCallToolResult<T> = CallToolResult & { structuredContent?: T };

@@ -8,6 +8,7 @@
 npm install silpo-sdk
 ```
 
+Потрібен Node.js 22 або новіший.
 
 ## Виклик інструмента
 
@@ -64,7 +65,7 @@ const silpo = createSilpoClient();const result = await silpo.get_products({
 потоку передайте `authProvider`.
 
 Для входу та оновлення токена через OAuth 2.1 + PKCE передайте реалізацію
-`OAuthClientProvider` з MCP SDK як `authProvider` замість `accessToken`.
+`OAuthClientProvider` з `@ai-sdk/mcp` як `authProvider` замість `accessToken`.
 
 Стандартна кінцева точка — `https://mcp.silpo.ua/mcp`. Назви інструментів і
 схеми аргументів динамічні, тому використовуйте `listTools()`, щоб дізнатися

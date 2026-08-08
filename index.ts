@@ -1,7 +1,14 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
-import type { CallToolResult, ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  auth,
+  createMCPClient,
+  UnauthorizedError,
+  type CallToolResult,
+  type ListToolsResult,
+  type MCPClient,
+  type OAuthClientInformation,
+  type OAuthClientProvider,
+  type OAuthTokens,
+} from "@ai-sdk/mcp";
 import { homedir } from "node:os";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -27,9 +34,10 @@ export interface SilpoClientOptions {
 }
 
 type StoredAuth = {
-  clientInformation?: OAuthClientProvider["clientInformation"] extends () => infer T ? Awaited<T> : never;
-  tokens?: Awaited<ReturnType<NonNullable<OAuthClientProvider["tokens"]>>>;
+  clientInformation?: OAuthClientInformation;
+  tokens?: OAuthTokens;
   codeVerifier?: string;
+  state?: string;
 };
 
 /** Persistent OAuth provider for local scripts. */
@@ -39,6 +47,7 @@ export class SilpoLocalAuth implements OAuthClientProvider {
   private data: StoredAuth = {};
   private server?: Server;
   private authorizationCode?: string;
+  private callbackState?: string;
   private callback?: Promise<string>;
   private resolveCallback?: (code: string) => void;
 
@@ -58,14 +67,16 @@ export class SilpoLocalAuth implements OAuthClientProvider {
     } as const;
   }
   async clientInformation() { await this.load(); return this.data.clientInformation; }
-  async saveClientInformation(info: NonNullable<Awaited<ReturnType<NonNullable<OAuthClientProvider["clientInformation"]>>>>) { this.data.clientInformation = info; await this.save(); }
+  async saveClientInformation(info: OAuthClientInformation) { this.data.clientInformation = info; await this.save(); }
   async tokens() { await this.load(); return this.data.tokens; }
-  async saveTokens(tokens: NonNullable<Awaited<ReturnType<NonNullable<OAuthClientProvider["tokens"]>>>>) { this.data.tokens = tokens; await this.save(); }
+  async saveTokens(tokens: OAuthTokens) { this.data.tokens = tokens; await this.save(); }
   async state() { return randomBytes(16).toString("hex"); }
+  async saveState(state: string) { this.data.state = state; await this.save(); }
+  async storedState() { await this.load(); return this.data.state; }
   async saveCodeVerifier(verifier: string) { this.data.codeVerifier = verifier; await this.save(); }
   async codeVerifier() { await this.load(); return this.data.codeVerifier ?? ""; }
 
-  async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery") {
+  async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier") {
     await this.load();
     switch (scope) {
       case "all":
@@ -80,8 +91,6 @@ export class SilpoLocalAuth implements OAuthClientProvider {
       case "verifier":
         delete this.data.codeVerifier;
         break;
-      case "discovery":
-        return;
     }
     await this.save();
   }
@@ -99,6 +108,8 @@ export class SilpoLocalAuth implements OAuthClientProvider {
     return this.authorizationCode;
   }
 
+  get authorizationCallbackState() { return this.callbackState; }
+
   private async load() {
     try { this.data = JSON.parse(await readFile(this.file, "utf8")) as StoredAuth; } catch { /* first login */ }
   }
@@ -108,8 +119,10 @@ export class SilpoLocalAuth implements OAuthClientProvider {
   }
   private async startCallbackServer() {
     this.server = createServer((req, res) => {
-      const code = new URL(req.url ?? "/", this.redirect).searchParams.get("code");
-      const error = new URL(req.url ?? "/", this.redirect).searchParams.get("error");
+      const callbackUrl = new URL(req.url ?? "/", this.redirect);
+      const code = callbackUrl.searchParams.get("code");
+      const error = callbackUrl.searchParams.get("error");
+      this.callbackState = callbackUrl.searchParams.get("state") ?? undefined;
       res.end(error ? `Authorization failed: ${error}` : "Silpo authorization complete. You can return to your script.");
       if (code) this.resolveCallback?.(code);
     });
@@ -119,12 +132,12 @@ export class SilpoLocalAuth implements OAuthClientProvider {
 }
 
 export class SilpoClient {
-  private client: Client;
-  private transport: StreamableHTTPClientTransport;
+  private client?: MCPClient;
   private readonly authProvider?: SilpoLocalAuth | OAuthClientProvider;
   private readonly options: SilpoClientOptions;
   private readonly headers: Headers;
-  private connected = false;
+  private readonly fetch?: typeof globalThis.fetch;
+  private connecting?: Promise<void>;
 
   constructor(options: SilpoClientOptions = {}) {
     this.options = options;
@@ -133,8 +146,7 @@ export class SilpoClient {
     this.headers = headers;
     const authProvider = options.authProvider ?? (!options.accessToken ? new SilpoLocalAuth(options.authFile) : undefined);
     this.authProvider = authProvider;
-    this.transport = this.createTransport(options, headers);
-    this.client = this.createClient(options);
+    this.fetch = this.createFetch(options.requestInit);
     return new Proxy(this, {
       get: (target, property, receiver) => {
         if (typeof property === "string") {
@@ -149,61 +161,76 @@ export class SilpoClient {
   }
 
   async connect(): Promise<void> {
-    if (!this.connected) {
-      try {
-        await this.client.connect(this.transport);
-      } catch (error) {
-        const provider = this.authProvider;
-        if (!(provider instanceof SilpoLocalAuth) || !(error instanceof UnauthorizedError)) throw error;
-        const code = await provider.waitForAuthorization();
-        await this.transport.finishAuth(code);
-        // The failed unauthorized connection already started this transport.
-        // Recreate both protocol objects before retrying after OAuth.
-        await this.transport.close();
-        this.transport = this.createTransport(this.options, this.headers);
-        this.client = this.createClient(this.options);
-        await this.client.connect(this.transport);
-      }
-      this.connected = true;
-    }
+    if (this.client) return;
+    this.connecting ??= this.open();
+    try { await this.connecting; } finally { this.connecting = undefined; }
   }
 
   async listTools(): Promise<ListToolsResult> {
     await this.connect();
-    return this.client.listTools();
+    return this.client!.listTools();
   }
 
   async callTool<T = CallToolResult>(name: string, args: SilpoToolArguments = {}): Promise<T> {
     await this.connect();
-    return await this.client.callTool({ name, arguments: args }) as T;
+    return await this.client!.callTool({ name, arguments: args }) as T;
   }
 
   async callTypedTool<T>(name: string, args: SilpoToolArguments = {}): Promise<T> {
     const result = await this.callTool<CallToolResult & { structuredContent?: T }>(name, args);
-    if (result.isError) throw new Error(result.content.map(item => "text" in item ? item.text : item.type).join("\n"));
+    if ("isError" in result && result.isError) {
+      const content = "content" in result && Array.isArray(result.content) ? result.content : [];
+      throw new Error(content.map(item => {
+        if (typeof item !== "object" || item === null) return String(item);
+        if ("text" in item && typeof item.text === "string") return item.text;
+        if ("type" in item && typeof item.type === "string") return item.type;
+        return JSON.stringify(item);
+      }).join("\n"));
+    }
     if (result.structuredContent === undefined) throw new Error(`Tool ${name} returned no structuredContent`);
     return result.structuredContent;
   }
 
   async close(): Promise<void> {
-    if (this.connected) {
-      await this.client.close();
-      this.connected = false;
+    await this.client?.close();
+    this.client = undefined;
+  }
+
+  private async open() {
+    try {
+      this.client = await this.createClient();
+    } catch (error) {
+      const provider = this.authProvider;
+      if (!(provider instanceof SilpoLocalAuth) || !(error instanceof UnauthorizedError)) throw error;
+      const authorizationCode = await provider.waitForAuthorization();
+      await auth(provider, {
+        serverUrl: this.options.url ?? SILPO_MCP_URL,
+        authorizationCode,
+        callbackState: provider.authorizationCallbackState,
+        fetchFn: this.fetch,
+      });
+      this.client = await this.createClient();
     }
   }
 
-  private createTransport(options: SilpoClientOptions, headers: Headers) {
-    return new StreamableHTTPClientTransport(new URL(options.url ?? SILPO_MCP_URL), {
-      authProvider: this.authProvider,
-      requestInit: { ...options.requestInit, headers },
+  private createClient() {
+    return createMCPClient({
+      transport: {
+        type: "http",
+        url: new URL(this.options.url ?? SILPO_MCP_URL).toString(),
+        headers: Object.fromEntries(this.headers.entries()),
+        authProvider: this.authProvider,
+        fetch: this.fetch,
+      },
+      clientName: this.options.clientName ?? "silpo-sdk",
+      version: this.options.clientVersion ?? "0.1.0",
     });
   }
 
-  private createClient(options: SilpoClientOptions) {
-    return new Client(
-      { name: options.clientName ?? "silpo-sdk", version: options.clientVersion ?? "0.1.0" },
-      { capabilities: {} },
-    );
+  private createFetch(requestInit?: RequestInit): typeof globalThis.fetch | undefined {
+    if (!requestInit) return undefined;
+    const { headers: _headers, ...defaults } = requestInit;
+    return (input, init) => globalThis.fetch(input, { ...defaults, ...init });
   }
 }
 

@@ -8,7 +8,7 @@ await client.close();
 
 const names = tools.filter(tool => tool.name.startsWith("silpo_")).sort((a, b) => a.name.localeCompare(b.name));
 const chunks = [
-  `import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";\nimport type { SilpoClient } from "./index.ts";\n\nexport type TypedCallToolResult<T> = CallToolResult & { structuredContent?: T };\n\ndeclare module "./index.ts" {\n  interface SilpoClient {\n`,
+  `import type { CallToolResult } from "@ai-sdk/mcp";\nimport type { SilpoClient } from "./index.ts";\n\nexport type TypedCallToolResult<T> = CallToolResult & { structuredContent?: T };\n\ndeclare module "./index.ts" {\n  interface SilpoClient {\n`,
 ];
 
 for (const tool of names) {

@@ -1,6 +1,6 @@
 {
   "name": "silpo-sdk",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "TypeScript client for the official Silpo MCP server",
   "author": "Volodymyr Hryniv",
   "license": "MIT",
@@ -12,6 +12,9 @@
     "url": "https://github.com/vhryniv/silpo-sdk/issues"
   },
   "homepage": "https://github.com/vhryniv/silpo-sdk#readme",
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "exports": {
     ".": {
@@ -42,6 +45,6 @@
     "typescript": "^5.7.3"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0"
+    "@ai-sdk/mcp": "^2.0.29"
   }
 }
