@@ -1,0 +1,47 @@
+{
+  "name": "silpo-sdk",
+  "version": "1.0.0",
+  "description": "TypeScript client for the official Silpo MCP server",
+  "author": "Volodymyr Hryniv",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vhryniv/silpo-sdk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/vhryniv/silpo-sdk/issues"
+  },
+  "homepage": "https://github.com/vhryniv/silpo-sdk#readme",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup index.ts --format esm --dts --clean",
+    "prepublishOnly": "npm run check && npm run build",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck",
+    "generate-types": "tsx scripts/generate-types.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "json-schema-to-typescript": "^15.0.4",
+    "tsup": "^8.5.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0"
+  }
+}
